@@ -1,0 +1,25 @@
+# Terraform working files
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.txt
+crash.log
+crash.*.log
+
+# Local override and secret files
+override.tf
+override.tf.json
+*_override.tf
+*.auto.tfvars
+secret.tfvars
+
+# Credentials and keys
+.env
+*.pem
+*.key
+
+# Editor and OS files
+.vscode/
+.DS_Store
