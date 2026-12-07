@@ -1,0 +1,133 @@
+name: Terraform AWS Deployment
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "evidence/**"
+  workflow_dispatch:
+
+permissions:
+  id-token: write # needed for OIDC login to AWS
+  contents: read
+
+concurrency:
+  group: terraform-deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  TF_VERSION: "1.17.2"
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Format
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: |
+          terraform plan -input=false -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: Upload Plan Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan
+          path: |
+            tfplan
+            plan.txt
+          retention-days: 7
+
+  apply:
+    name: Apply (requires approval)
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production # the job pauses here until a reviewer approves
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download Plan Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Apply
+        run: terraform apply -input=false tfplan
+
+      - name: Terraform Outputs
+        run: |
+          terraform output
+          {
+            echo "## Terraform Outputs"
+            echo '```'
+            terraform output
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Infrastructure Validation
+        run: |
+          URL=$(terraform output -raw application_url)
+          BUCKET=$(terraform output -raw s3_bucket_name)
+          INSTANCE=$(terraform output -raw instance_id)
+
+          echo "Waiting for the web server at $URL ..."
+          code=000
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$URL" || true)
+            echo "Attempt $i: HTTP $code"
+            [ "$code" = "200" ] && break
+            sleep 15
+          done
+          [ "$code" = "200" ]
+
+          echo "EC2 instance state:"
+          aws ec2 describe-instances --instance-ids "$INSTANCE" \
+            --query "Reservations[0].Instances[0].State.Name" --output text
+
+          echo "S3 versioning:"
+          aws s3api get-bucket-versioning --bucket "$BUCKET"
+
+          echo "S3 public access block:"
+          aws s3api get-public-access-block --bucket "$BUCKET"
