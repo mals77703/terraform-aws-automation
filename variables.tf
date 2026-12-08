@@ -4,7 +4,7 @@ variable "aws_region" {
   default     = "ap-south-1"
 }
 
-variable "project" {
+variable   "project"   {
   description = "Short project name used in resource names and tags"
   type        = string
   default     = "p03"
